@@ -22,10 +22,9 @@ function setSurface(ww,sup){
 // Play-area aspect: one switch per device class. The play column is fitted to
 // this aspect, centred, and whatever screen is left over becomes a clean band.
 // null = use the screen's own aspect (the column fills the device, no bands).
-// 4/3 is the Icy Tower reference view: 75% of a 16:9 screen, so about 80px a
-// side at 640x360, 105 at 836x470, 129 at 1031x580. Nothing else about the
-// world changes - only how much of it one screen shows.
-const VIEW={ASP_DESKTOP:4/3,ASP_TABLET:null,ASP_PHONE:null};
+// Desktop uses a 16:9 play view; mobile and tablet fill their available screen.
+// The world itself stays unchanged - only the visible viewport is fitted.
+const VIEW={ASP_DESKTOP:16/9,ASP_TABLET:null,ASP_PHONE:null};
 // --- responsive layout: 16:9 base area, no stretching, touch vs keyboard ---
 const STAGE=16/9;
 let LAY={cls:'phone',touch:true,scale:1,stageW:0,stageH:0,vw:0,vh:0};
@@ -33,7 +32,7 @@ function layout(){
  BOX=boxOf();
  const vw=BOX?BOX.w:Math.max(240,innerWidth||360),vh=BOX?BOX.h:Math.max(240,innerHeight||640);
  const coarse=!!(window.matchMedia&&matchMedia('(hover:none) and (pointer:coarse)').matches);
- const touch=coarse||(('ontouchstart' in window)&&Math.min(vw,vh)<820);
+ const touch=coarse||(typeof navigator!=='undefined'&&navigator.maxTouchPoints>0)||('ontouchstart' in window);
  const cls=!touch?'desktop':(Math.min(vw,vh)>=600?'tablet':'phone');
  // the aspect this device asks for; portrait screens just fill (no letterbox)
  const asp=(vw>vh)?(cls==='desktop'?VIEW.ASP_DESKTOP:cls==='tablet'?VIEW.ASP_TABLET:VIEW.ASP_PHONE):null;
@@ -88,12 +87,11 @@ try{if(typeof ResizeObserver!=='undefined'&&root){new ResizeObserver(()=>{layout
 requestAnimationFrame(()=>layout());
 // --- official Poki SDK layer (no simulation, no internal ad timers) ---
 const PS=(typeof window!=='undefined'&&window.PokiSDK)?window.PokiSDK:null;
-const SDK={loaded:false,inGame:false,events:[]};
-function sdkEv(n){SDK.events.push(n);if(SDK.events.length>60)SDK.events.shift()}
-function sdkLoadingFinished(){if(SDK.loaded)return;SDK.loaded=true;sdkEv('gameLoadingFinished');try{if(PS&&PS.gameLoadingFinished)PS.gameLoadingFinished()}catch(e){}}
-function gpStart(){if(SDK.inGame)return;SDK.inGame=true;sdkEv('gameplayStart');try{if(PS&&PS.gameplayStart)PS.gameplayStart()}catch(e){}}
-function gpStop(){if(!SDK.inGame)return;SDK.inGame=false;sdkEv('gameplayStop');try{if(PS&&PS.gameplayStop)PS.gameplayStop()}catch(e){}}
-const mem={};const ls={get(k,d){try{const v=localStorage.getItem('pip5_'+k);return v==null?d:JSON.parse(v)}catch(e){return k in mem?mem[k]:d}},set(k,v){try{localStorage.setItem('pip5_'+k,JSON.stringify(v))}catch(e){mem[k]=v}}};
+const SDK={loaded:false,inGame:false};
+function sdkLoadingFinished(){if(SDK.loaded)return;SDK.loaded=true;try{if(PS&&PS.gameLoadingFinished)PS.gameLoadingFinished()}catch(e){}}
+function gpStart(){if(SDK.inGame)return;SDK.inGame=true;try{if(PS&&PS.gameplayStart)PS.gameplayStart()}catch(e){}}
+function gpStop(){if(!SDK.inGame)return;SDK.inGame=false;try{if(PS&&PS.gameplayStop)PS.gameplayStop()}catch(e){}}
+const mem={};const ls={persistent:(()=>{try{const k='pip5_storage_test';localStorage.setItem(k,'1');localStorage.removeItem(k);return true}catch(e){return false}})(),get(k,d){try{const v=localStorage.getItem('pip5_'+k);return v==null?d:JSON.parse(v)}catch(e){return k in mem?mem[k]:d}},set(k,v){try{localStorage.setItem('pip5_'+k,JSON.stringify(v))}catch(e){mem[k]=v}}};
 
 let best=ls.get('best',0),stars=ls.get('stars',0),owned=(ls.get('owned',[0])||[0]).filter(i=>typeof i==='number'&&i>=0&&i<12),skin=ls.get('skin',0);
 if(!owned.length)owned=[0];if(skin>=12||owned.indexOf(skin)<0)skin=0;
@@ -102,21 +100,11 @@ if(trialSkin>=12)trialSkin=-1;if(trialRuns<=0){trialRuns=0;trialSkin=-1}
 let day=ls.get('day',''),muted=ls.get('mute',false),musOn=ls.get('mus',true),ctrl=ls.get('ctrl',1),volSfx=ls.get('vsfx',.75),volMus=ls.get('vmus',.55);
 let bestFloor=ls.get('bf',0),bestCombo=ls.get('bc',0),attempts=ls.get('att',0),badges=ls.get('badges',[])||[],lastScore=ls.get('last',0),prevBest=0;
 layout();
-// Poki controls ad timing: no internal daily caps, counters or cooldowns here
-const REWARDS=[{k:'stars',n:'FREE STARS',v:'+30 STARS',cap:1},{k:'daily',n:'DAILY BONUS',v:'+25 STARS',cap:1},{k:'trial',n:'SKIN TRIAL',v:'1 RUN',cap:1},{k:'mystery',n:'MYSTERY BOX',v:'STARS OR SKIN',cap:1}];
-// Mystery Box: ONE table feeds both the draw and the on-screen odds, so they cannot drift.
-const MYST=[{id:'s40',n:'40 STARS',pct:50,kind:'stars',v:40},{id:'s80',n:'80 STARS',pct:25,kind:'stars',v:80},{id:'s150',n:'150 STARS',pct:10,kind:'stars',v:150},{id:'skin',n:'SKIN UNLOCK',pct:15,kind:'skin'}];
-const MYST_ALLOWNED={n:'ALL SKINS OWNED',v:100};
-function mystTotal(){return MYST.reduce((a,m)=>a+m.pct,0)}
-function mystPick(r){r=(r==null?Math.random():r)*mystTotal();for(const m of MYST){if(r<m.pct)return m;r-=m.pct}return MYST[MYST.length-1]}
-let adBusy=false,adGrantSeq=0,toastMsg='',toastT=0;
+// Poki controls ad timing. Each reward can be claimed once per page session.
+const REWARDS=[{k:'stars',n:'FREE STARS',v:'+30 STARS',cap:1},{k:'daily',n:'SESSION BONUS',v:'+25 STARS',cap:1},{k:'trial',n:'SKIN TRIAL',v:'1 RUN',cap:1},{k:'bonus',n:'BONUS STARS',v:'+50 STARS',cap:1}];
+let adBusy=false,toastMsg='',toastT=0;
 let revivesUsed=0,reviveAds=0,reviveBusy=false,reviveMsg='',reviveMsgT=0;
-function todayKey(){return new Date().toISOString().slice(0,10)}
-function adState(){if(!adLog||adLog.d!==todayKey())adLog={d:todayKey(),c:{},g:[]};return adLog}
-function shopUsed(){const a=adState();let n=0;for(const k in a.c)n+=a.c[k];return n}
-function capLeft(k){return 1}
-function refreshIn(){return ''}
-const grantedThisSession={};function logGrant(k,id){if(grantedThisSession[k])return false;grantedThisSession[k]=1;return true}
+const grantedThisSession={};function capLeft(k){return grantedThisSession[k]?0:1}function logGrant(k){if(grantedThisSession[k])return false;grantedThisSession[k]=1;return true}
 function toast(s){toastMsg=s;toastT=150}
 function adReady(){return !adBusy}
 function muteForAd(on){adPlaying=!!on;applyVols();for(const k in active)delete active[k];setBtns()}
@@ -125,25 +113,19 @@ async function commercialAd(){if(adBusy)return;if(!PS||!PS.commercialBreak)retur
 function reviveCost(){return revivesUsed===0?1:0}
 function applyReward(k){
  if(k==='stars'){stars+=30;coinSfx();toast('+30 STARS');return}
- if(k==='daily'){stars+=25;coinSfx();toast('+25 DAILY BONUS');return}
+ if(k==='daily'){stars+=25;coinSfx();toast('+25 SESSION BONUS');return}
  if(k==='double'){doubleDone=true;stars+=runStars;coinSfx();toast('DOUBLED: +'+runStars+' STARS');return}
- if(k==='mystery'){const m=mystPick();
-  if(m.kind==='stars'){stars+=m.v;rareSfx();toast('MYSTERY: +'+m.v+' STARS');return}
-  const un=SKINS.map((s,i)=>i).filter(i=>owned.indexOf(i)<0);
-  if(!un.length){stars+=MYST_ALLOWNED.v;rareSfx();toast('ALL SKINS OWNED: +'+MYST_ALLOWNED.v+' STARS');return}
-  const pick=un[Math.floor(Math.random()*un.length)];owned=owned.concat([pick]).sort((a,b)=>a-b);ls.set('owned',owned);
-  rareSfx();toast('MYSTERY: '+SKINS[pick].n+' UNLOCKED');pop(W/2,H*.42,SKINS[pick].n+' UNLOCKED','#ffd23f',true);return}
+ if(k==='bonus'){stars+=50;coinSfx();toast('+50 BONUS STARS');return}
  if(k==='trial'){
   const un=SKINS.map((s,i)=>i).filter(i=>owned.indexOf(i)<0&&i!==skin);
   if(!un.length){stars+=60;rareSfx();toast('ALL SKINS OWNED: +60 STARS');return}
-  const pick=un[Math.floor(Math.random()*un.length)];
+  const pick=un[0];
   trialSkin=pick;trialRuns=1;ls.set('trial',trialSkin);ls.set('trialRuns',trialRuns);rareSfx();toast('TRIAL: '+SKINS[pick].n+' FOR 1 RUN');return}}
 async function claim(k){
  if(!adReady()){toast('AD LOADING - ONE MOMENT');return}
- const id=k+'-'+(++adGrantSeq);
  const ok=await rewardedAd();
- if(!ok){toast('AD NOT AVAILABLE - NOTHING WAS USED');return}
- if(!logGrant(k,id)){toast('REWARD ALREADY GIVEN');return}
+ if(!ok){return}
+ if(!logGrant(k)){return}
  applyReward(k);ls.set('stars',stars)}
 const THEMES=[{n:'Frost',a:'#10163a',b:'#2b2f77',m:'#1b2358',w:'#3b7aff'},{n:'Dusk',a:'#2a0f3a',b:'#8a2f7f',m:'#3d1650',w:'#ff5db1'},{n:'Jungle',a:'#082a24',b:'#1f7a5d',m:'#0f3d33',w:'#3ddc97'},{n:'Lava',a:'#2e0d0a',b:'#c2431d',m:'#4a1510',w:'#ff9a3c'}];
 // ---- audio
@@ -151,7 +133,7 @@ let ac=null,adPlaying=false,masterSfx=null,masterMus=null,sfxWin=[];
 function A(){try{ac=ac||new(window.AudioContext||window.webkitAudioContext)();if(ac.state==='suspended')ac.resume();
  if(ac&&!masterSfx){masterSfx=ac.createGain();masterSfx.connect(ac.destination);masterMus=ac.createGain();masterMus.connect(ac.destination);applyVols()}}catch(e){}return ac}
 let musCur=0;
-function applyVols(){try{if(!ac||!masterSfx)return;masterSfx.gain.value=muted?0:volSfx;musCur=(musOn?volMus:0)*(st==='play'?1:.6);masterMus.gain.value=adPlaying?0:musCur}catch(e){}}
+function applyVols(){try{if(!ac||!masterSfx)return;masterSfx.gain.value=(muted||adPlaying)?0:volSfx;musCur=(musOn?volMus:0)*(st==='play'?1:.6);masterMus.gain.value=adPlaying?0:musCur}catch(e){}}
 function musTick(){try{if(!masterMus)return;const tgt=(musOn?volMus:0)*(st==='play'?1:.6);musCur+=(tgt-musCur)*.05;masterMus.gain.value=adPlaying?0:musCur}catch(e){}}
 function setVolFromPointer(p){const oy=Math.max(0,(H-640)/2);
  for(const id in active){const a=active[id];if(!a||!a.slider)continue;const r=a.slider==='sfx'?SC.sfx:SC.vmus;
@@ -270,9 +252,8 @@ function gen(i){maxGen=i;const zone=i%25===0,wide=!zone&&i%17===0;const prog=Mat
   }else{
    cand=[{x:Math.round(Math.max(GEN.EDGE,Math.min(W-GEN.EDGE-w,cx-w/2))),y,w,i}];
   }
-  if(rowEntryOK(prev,cand)){row=cand;cxA=cx}else DBG.rej++;
- }
- if(!row){const w=Math.max(96,Math.min(W-60,120)),x=Math.max(GEN.EDGE,Math.min(W-GEN.EDGE-w,pcx-w/2));row=[{x,y,w,i}];DBG.fb++}
+  if(rowEntryOK(prev,cand)){row=cand;cxA=cx}}
+ if(!row){const w=Math.max(96,Math.min(W-60,120)),x=Math.max(GEN.EDGE,Math.min(W-GEN.EDGE-w,pcx-w/2));row=[{x,y,w,i}]}
  for(const p of row)plats.push(p);
  lastRow=row;genCX=rowCX(row);genAnchor=cxA;genY=y;
  if(i>2&&!zone){const p=row[row.length-1];if(p.w>=74&&reachMargin(prev[0],p)<=1.35&&Math.random()<.45)items.push({x:p.x+p.w/2,y:p.y-28,t:Math.random()*6,got:false})}}
@@ -290,14 +271,9 @@ function finish(){st='over';overT=0;prevBest=best;newBest=score>best;if(newBest)
 function doReviveNow(){let pl=null;for(const p of plats){if(p.y<camY+H*.72&&p.y>camY+H*.2&&(!pl||p.y>pl.y))pl=p}if(!pl)pl=plats.reduce((a,b)=>b.y>a.y&&b.y<camY+H?b:a,plats[0]);
  P.x=pl.x+pl.w/2-P.w/2;P.y=pl.y-P.h;P.vx=0;P.vy=0;P.on=true;P.dead=false;P.wallT=0;lastLand=pl.i;floor=pl.i;groundT=0;comboFloors=0;invuln=150;st='play';overT=0;reviveMsg='';reviveMsgT=0;
  gpStart();[0,4,7,12].forEach((n,i)=>snd(nf(n+60),.16,'triangle',.4,0,i*.07));burst(P.x+10,P.y+10,30,'#ffd23f',4);pop(W/2,camY+VT+(PB-VT)*.3,'REVIVED!','#3ddc97',true);vib(50);applyVols()}
-function jump(){DBG.j++;const p=Math.abs(P.vx);P.vy=-(MOV.JUMP_BASE+p*MOV.JUMP_RUN);P.on=false;coyote=0;P.sq=-6;snd(320+p*14,.12,'square',.05,700+p*40);burst(P.x+10,P.y+P.h,Math.round(3+p*.6),'#fff9',2)}
+function jump(){const p=Math.abs(P.vx);P.vy=-(MOV.JUMP_BASE+p*MOV.JUMP_RUN);P.on=false;coyote=0;P.sq=-6;snd(320+p*14,.12,'square',.05,700+p*40);burst(P.x+10,P.y+P.h,Math.round(3+p*.6),'#fff9',2)}
 function endCombo(){if(comboFloors>=3){celebrate=34;const b=comboFloors*comboFloors;score+=b;const cf=comboFloors;const w=cf>=22?'INSANE!':cf>=16?'WILD!':cf>=12?'SUPER!':cf>=8?'GREAT!':cf>=5?'SWEET!':'NICE!';pop(W/2,camY+VT+(PB-VT)*.38,w+'  +'+b,'#ff5d8f',true);shake=Math.min(12,cf);flash=4;[0,3,7,12].forEach((n,k)=>snd(nf(n+24),.2,'square',.06,0,k*.07));vib(40)}comboFloors=0;groundT=0}
-function bot(){if(st==='menu'){startRun();return}touch.j=true;let tg=null,bd=1e9;
- for(const p of plats){if(p.y<P.y-24&&p.y>P.y-250){const d=Math.abs(p.x+p.w/2-(P.x+10));if(d<bd){bd=d;tg=p}}}
- touch.dir=0;if(tg){const m=tg.x+tg.w/2-(P.x+10);if(Math.abs(m)>6)touch.dir=Math.sign(m)}else touch.dir=1}
-const DBG={u:0,j:0,land:0,rej:0,fb:0};
-function update(){DBG.u++;
-if(location.hash==='#bot'){if(st==='over'&&overT>30)again();else if(st==='revive'&&overT>20)doReviveNow();else if(st==='play'||st==='menu')bot()}
+function update(){
 t++;const L=keys.ArrowLeft||keys.a,R=keys.ArrowRight||keys.d;const dir=touch.dir||(R?1:0)-(L?1:0);const J=touch.j||keys[' ']||keys.ArrowUp||keys.w;
 
 if(st==='play'){music();
@@ -620,7 +596,7 @@ function sideHud(){
   (LAY.touch?'<div class="hint">TAP &lt; &gt; TO MOVE<br>JUMP TO CLIMB</div>':'<div class="hint">ARROWS OR A / D<br>TO MOVE<br><br>SPACE TO JUMP</div>');
 }
 function draw(){
- const wantFill=(st==='play');
+ const wantFill=(st==='play'||st==='pause');
  if(wantFill!==FILLPLAY){FILLPLAY=wantFill;layout();if(FILLMODE&&P)camY=Math.max(camY,P.y-(VT+(PB-VT)*CAM.LO))}
  const th=THEMES[Math.floor(topFloor/50)%4];
  px(-WX,0,W+2*WX,H,'#120d0a');
@@ -646,7 +622,8 @@ function draw(){
   g.fillStyle='#fff6e0';g.font='bold 18px ui-monospace,monospace';g.textAlign='left';g.textBaseline='alphabetic';g.fillText(score,12,VT+19);
   g.fillStyle='#ffd447';g.font='bold 11px ui-monospace,monospace';g.fillText('FLOOR '+floor,72,VT+18);
   pixStar(W-124,VT+13,'#ffd447');g.fillStyle='#fff6e0';g.font='bold 12px ui-monospace,monospace';g.fillText(''+runStars,W-112,VT+18);
-  g.fillStyle='#dfe8f2';g.font='bold 10px ui-monospace,monospace';g.textAlign='right';g.fillText('BEST '+best,W-10,VT+18);g.textAlign='left';
+  g.fillStyle='#dfe8f2';g.font='bold 10px ui-monospace,monospace';g.textAlign='right';g.fillText('BEST '+best,W-43,VT+18);g.textAlign='left';
+   btn(W-35,VT+3,31,21,'Ⅱ','#4a4238','#fff6e0',12);
   if(comboFloors>0&&st==='play'){const f=P.on?Math.max(0,1-groundT/COMBO_GROUND):1;
    px(W/2-56,VT+34,112,24,'rgba(8,5,3,.82)');px(W/2-56,VT+34,112,2,'#ffd447');
    g.fillStyle='#ffd447';g.font='bold 14px ui-monospace,monospace';g.textAlign='center';g.textBaseline='alphabetic';g.fillText('COMBO '+comboFloors,W/2,VT+50);
@@ -678,12 +655,20 @@ function draw(){
    else{const cx=r.x+r.w/2,cy=r.y+r.h/2,sz=r.w*.3,d=k==='L'?-1:1,col=on?'#171210':'#fff6e0';
     g.fillStyle=col;g.beginPath();g.moveTo(cx+d*sz*.6,cy);g.lineTo(cx-d*sz*.45,cy-sz*.6);g.lineTo(cx-d*sz*.45,cy+sz*.6);g.closePath();g.fill()}}}
  const oy=Math.max(0,(H-640)/2);
+ if(st==='pause'){
+  px(0,0,W,H,'rgba(8,5,3,.78)');
+  g.fillStyle='#ffd447';g.font='bold 28px ui-monospace,monospace';g.textAlign='center';g.textBaseline='alphabetic';g.fillText('PAUSED',W/2,H/2-62);
+  btn(40,H/2-28,280,60,'RESUME','#ffd447','#171210',22);
+  btn(40,H/2+46,280,52,'MENU','#8fa4b8','#171210',17);
+  g.fillStyle='#c9b89e';g.font='10px ui-monospace,monospace';g.fillText('PRESS ESC TO RESUME',W/2,H/2+126);
+ }
  if(st==='menu'){screenBG();
   px(W/2-86,oy+44,172,52,'#120d0a');
   g.fillStyle='#ffd447';g.font='bold 44px ui-monospace,monospace';g.textAlign='center';g.textBaseline='alphabetic';g.fillText('PIP',W/2-2,oy+86);
   g.fillStyle='#8fa4b8';g.font='bold 16px ui-monospace,monospace';let tx=W/2-42;for(const ch of 'TOWER'){g.fillText(ch,tx,oy+110);tx+=19}
   px(W/2-58,oy+116,116,2,'#ffd447');
   g.font='11px ui-monospace,monospace';g.fillStyle='#c9b89e';g.fillText('CLIMB THE TOWER',W/2,oy+132);
+  if(!ls.persistent){g.fillStyle='#ffbf69';g.font='bold 8px ui-monospace,monospace';g.textAlign='center';g.fillText('PROGRESS WILL NOT SAVE AFTER EXIT',W/2,oy+492)}
   const bob=Math.sin(t*.05)*2;
   g.save();g.translate(W/2,oy+200+bob);g.scale(2.3,2.3);g.translate(-W/2,-(oy+200));drawPip(W/2,oy+200,curSkin(),1,'stand',t*.08,0);g.restore();
   btn(40,oy+268,280,76,'PLAY','#ffd447','#171210',28);
@@ -721,15 +706,11 @@ function draw(){
    px(20,y,320,64,left>0?'#2b2018':'#241a14');px(20,y,320,2,left>0?'#4f3a26':'#3a2a1e');
    g.fillStyle=left>0?'#fff6e0':'#8a7a66';g.font='bold 13px ui-monospace,monospace';g.textAlign='left';g.textBaseline='alphabetic';g.fillText(r.n,32,y+24);
    g.fillStyle=left>0?'#ffd447':'#6b5a48';g.font='bold 12px ui-monospace,monospace';g.fillText(r.v,32,y+42);
-   g.fillStyle='#8fa4b8';g.font='9px ui-monospace,monospace';g.fillText(left>0?(left+' LEFT TODAY'):('RESETS IN '+refreshIn()),32,y+56);
-   if(left>0){btn(236,y+12,96,40,'WATCH AD','#e0483c','#fff6e0',11);vidIcon(250,y+32,9,'#fff6e0')}
-   else btn(236,y+12,96,40,'TOMORROW','#4a4238','#fff6e0',10)});
-  g.fillStyle='#8fa4b8';g.font='9px ui-monospace,monospace';g.textAlign='center';
-
-  g.font='8px ui-monospace,monospace';
-  g.fillText('ODDS: '+MYST.map(m=>m.n+' '+m.pct+'%').join(' / '),W/2,oy+386);
-  g.font='7px ui-monospace,monospace';
-  g.fillText('SKIN UNLOCK = A PERMANENT SKIN YOU DO NOT OWN YET   -   ALL 4 OWNED: +'+MYST_ALLOWNED.v+' STARS',W/2,oy+395);
+   g.fillStyle='#8fa4b8';g.font='9px ui-monospace,monospace';g.fillText(left>0?'AVAILABLE THIS SESSION':'CLAIMED THIS SESSION',32,y+56);
+   if(left>0){btn(126,y+12,104,40,'CONTINUE','#8fa4b8','#171210',10);btn(236,y+12,96,40,'WATCH AD','#e0483c','#fff6e0',11);vidIcon(250,y+32,12,'#fff6e0')}
+   else btn(236,y+12,96,40,'CLAIMED','#4a4238','#fff6e0',10)});
+  g.fillStyle='#8fa4b8';g.font='8px ui-monospace,monospace';g.textAlign='center';
+  g.fillText('REWARDS ARE OPTIONAL - GAMEPLAY NEVER REQUIRES AN AD',W/2,oy+390);
   btn(80,oy+404,200,46,'BACK','#8fa4b8','#171210',16)}
  if(st==='settings'){screenBG();
   g.fillStyle='#ffd447';g.font='bold 24px ui-monospace,monospace';g.textAlign='center';g.textBaseline='alphabetic';g.fillText('OPTIONS',W/2,oy+78);
@@ -757,11 +738,11 @@ function draw(){
   g.fillStyle='#8fa4b8';g.font='10px ui-monospace,monospace';g.fillText('one completed ad brings you back',W/2,oy+214);
   if(reviveMsgT>0){g.fillStyle=reviveMsg.indexOf('NOT')>=0?'#e0483c':'#3ddc97';g.font='bold 11px ui-monospace,monospace';g.fillText(reviveMsg,W/2,oy+252)}
   const busy=adBusy;
-  btn(40,oy+292,280,64,busy?'LOADING AD...':((reviveMsgT>0&&reviveMsg.indexOf('NOT')>=0)?'TRY AGAIN':'WATCH AD'),busy?'#4a4238':'#e0483c','#fff6e0',17,12);
+  btn(40,oy+292,280,64,busy?'LOADING AD...':'WATCH AD',busy?'#4a4238':'#e0483c','#fff6e0',17,12);
   if(!busy)vidIcon(64,oy+324,13,'#fff6e0');
-  btn(40,oy+368,280,64,'NO THANKS - GAME OVER','#8fa4b8','#171210',14);
+  btn(40,oy+368,280,64,'START NEW RUN','#8fa4b8','#171210',14);
   g.fillStyle='#c9b89e';g.font='11px ui-monospace,monospace';g.fillText('SCORE '+score+'   FLOOR '+floor,W/2,oy+440);
-  g.fillStyle='#8fa4b8';g.font='10px ui-monospace,monospace';g.fillText('no more revives after this one',W/2,oy+460);
+  g.fillStyle='#8fa4b8';g.font='10px ui-monospace,monospace';g.fillText('OR START A NEW RUN WITHOUT AN AD',W/2,oy+460);
   g.fillStyle='#6b5a48';g.font='10px ui-monospace,monospace';g.fillText('WATCH A SHORT VIDEO',W/2,oy+482)}
  if(st==='over'){screenBG();
   g.fillStyle=newBest?'#ffd447':'#fff6e0';g.font='bold 22px ui-monospace,monospace';g.textAlign='center';g.textBaseline='alphabetic';g.fillText(newBest?'NEW BEST!':'RUN OVER',W/2,oy+76);
@@ -779,8 +760,8 @@ function draw(){
   btn(40,oy+338,136,44,'SHOP','#8fa4b8','#171210',16);
   const dl=capLeft('double');
   if(doubleDone)btn(184,oy+338,136,44,'DOUBLED','#4a4238','#fff6e0',12);
-  else if(dl>0){btn(184,oy+338,136,44,'DOUBLE +'+runStars,'#e0483c','#fff6e0',11,8);vidIcon(196,oy+360,8,'#fff6e0')}
-  else btn(184,oy+338,136,44,'TOMORROW','#4a4238','#fff6e0',11);
+  else if(dl>0){btn(184,oy+338,136,44,'DOUBLE +'+runStars,'#e0483c','#fff6e0',11,8);vidIcon(196,oy+360,10,'#fff6e0')}
+  else btn(184,oy+338,136,44,'CLAIMED','#4a4238','#fff6e0',11);
   btn(W/2-70,oy+396,140,38,'MENU','#4a4238','#fff6e0',14)}
  if(toastT>0){g.globalAlpha=Math.min(1,toastT/40);
   g.font='bold 11px ui-monospace,monospace';const tw=Math.min(W-24,Math.max(200,g.measureText(toastMsg).width+40));
@@ -794,7 +775,12 @@ function pt(e){const r=cv.getBoundingClientRect();const u=r.width/WW;return{x:(e
 function inR(p,x,y,w,h){return p.x>=x&&p.x<=x+w&&p.y>=y&&p.y<=y+h}
 function setBtns(){let l=false,r=false,j=false;for(const id in active){const b=active[id].btn;if(b==='L')l=true;else if(b==='R')r=true;else if(b==='J')j=true}touch.dir=(r?1:0)-(l?1:0);touch.j=j}
 function startRun(){reset();st='play';rewardedSinceRun=false;applyVols();gpStart()}
-cv.addEventListener('pointerdown',e=>{e.preventDefault();if(adPlaying)return;try{cv.setPointerCapture(e.pointerId)}catch(_){}A();const p=pt(e);window.__lastPt=p;window.__cvRect=cv.getBoundingClientRect();const oy=Math.max(0,(H-640)/2);
+cv.addEventListener('pointerdown',e=>{e.preventDefault();if(adPlaying)return;try{cv.setPointerCapture(e.pointerId)}catch(_){}A();const p=pt(e);const oy=Math.max(0,(H-640)/2);
+ if(st==='play'&&inR(p,W-39,VT+1,38,26)){st='pause';gpStop();for(const k in active)delete active[k];setBtns();return}
+ if(st==='pause'){
+  if(inR(p,40,H/2-28,280,60)){resumeGame();return}
+  if(inR(p,40,H/2+46,280,52)){st='menu';applyVols();return}
+  return}
  if(st==='play'&&!FILLMODE&&p.x>W-56&&p.y<46){muted=!muted;ls.set('mute',muted);applyVols();return}
  if(st==='menu'){
   if(inR(p,40,oy+268,280,76)){startRun();return}
@@ -816,7 +802,8 @@ cv.addEventListener('pointerdown',e=>{e.preventDefault();if(adPlaying)return;try
  if(st==='rewards'){
   if(inR(p,80,oy+404,200,46)){st='shop';return}
   for(let i=0;i<REWARDS.length;i++){const y=oy+84+i*72;
-   if(inR(p,236,y+12,96,40)){claim(REWARDS[i].k);return}}
+   if(inR(p,126,y+12,104,40)){st='shop';return}
+    if(inR(p,236,y+12,96,40)){claim(REWARDS[i].k);return}}
   return}
  if(st==='settings'){
   if(inR(p,SC.back.x,oy+SC.back.y,SC.back.w,SC.back.h)){st='menu';return}
@@ -828,12 +815,12 @@ cv.addEventListener('pointerdown',e=>{e.preventDefault();if(adPlaying)return;try
   return}
  if(st==='revive'){if(overT<10)return;
   if(inR(p,40,oy+292,280,64)){reviveAd();return}
-  if(inR(p,40,oy+368,280,50)){finish();return}
+  if(inR(p,40,oy+368,280,50)){again();return}
   return}
  if(st==='over'){if(overT<15)return;
   if(inR(p,40,oy+256,280,68)){again();return}
   if(inR(p,40,oy+338,136,44)){st='shop';return}
-  if(inR(p,184,oy+338,136,44)){if(doubleDone)toast('ALREADY DOUBLED THIS RUN');else if(capLeft('double')>0)claim('double');else toast('DOUBLE STARS BACK TOMORROW');return}
+  if(inR(p,184,oy+338,136,44)){if(doubleDone)toast('ALREADY DOUBLED THIS RUN');else if(capLeft('double')>0)claim('double');else toast('DOUBLE REWARD CLAIMED THIS SESSION');return}
   if(inR(p,W/2-70,oy+396,140,38)){st='menu';return}
   return}
  if(st==='play'&&LAY.touch){const c=ctrlRects();let hit='none';for(const k of ['L','R','J'])if(inR(p,c[k].x,c[k].y,c[k].w,c[k].h))hit=k;active[e.pointerId]={btn:hit};setBtns()}
@@ -841,18 +828,24 @@ cv.addEventListener('pointerdown',e=>{e.preventDefault();if(adPlaying)return;try
 cv.addEventListener('pointermove',e=>{const a=active[e.pointerId];if(a&&a.slider){e.preventDefault();setVolFromPointer(pt(e))}});
 const up=e=>{delete active[e.pointerId];setBtns();applyVols()};cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
 cv.addEventListener('contextmenu',e=>e.preventDefault());
-addEventListener('keydown',e=>{if(adPlaying)return;keys[e.key]=true;if(['ArrowLeft','ArrowRight','ArrowUp',' '].includes(e.key))e.preventDefault();
- if((e.key==='Enter'||e.key===' ')&&(st==='menu'||(st==='over'&&overT>15)))startRun()});
+addEventListener('keydown',e=>{
+ if(adPlaying)return;
+ if(e.key==='Escape'&&st==='play'){e.preventDefault();st='pause';gpStop();for(const k in active)delete active[k];setBtns();return}
+ if(e.key==='Escape'&&st==='pause'){e.preventDefault();resumeGame();return}
+ keys[e.key]=true;
+ if(['ArrowLeft','ArrowRight','ArrowUp',' '].includes(e.key))e.preventDefault();
+ if((e.key==='Enter'||e.key===' ')&&(st==='menu'||(st==='over'&&overT>15)))startRun()
+});
 addEventListener('keyup',e=>{keys[e.key]=false});
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&st==='play'){st='menu';gpStop();for(const k in active)delete active[k];setBtns()}});
-
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&st==='play'){st='pause';gpStop();for(const k in active)delete active[k];setBtns()}});
+async function resumeGame(){if(st!=='pause'||adBusy)return;await commercialAd();if(st==='pause'){st='play';gpStart();applyVols()}}
 async function again(){await commercialAd();startRun()}
 async function reviveAd(){
  if(!adReady()||reviveBusy)return;
  const need=reviveCost();if(need<=0)return;
  reviveBusy=true;reviveMsg='';
  const ok=await rewardedAd();reviveBusy=false;
- if(!ok){reviveMsg='AD NOT AVAILABLE - NOTHING WAS USED';reviveMsgT=220;toast('AD NOT AVAILABLE - TRY AGAIN');return}
+ if(!ok){return}
  revivesUsed++;reviveAds=0;doReviveNow()
 }
 reset();
